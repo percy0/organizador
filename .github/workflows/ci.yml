@@ -61,6 +61,3 @@ jobs:
 
       - name: Compile Firestore rules with the emulator
         run: firebase emulators:exec --only firestore --project demo-organizador "node -e \"console.log('Firestore rules loaded')\""
-```[cite: 3]
-
-*Verificación:* pega el archivo en `.github/workflows/ci.yml`, haz commit y push, y en la pestaña **Actions** revisa que `Set up Node.js` instale la rama 22 y `Validate HTML` pase[cite: 3].
