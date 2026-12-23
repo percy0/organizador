@@ -1,0 +1,1504 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function accountDeletionRequested() {
+      return request.auth != null
+        && request.auth.token.email is string
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('deletionRequestedAt', null) is timestamp;
+    }
+
+    function signedIn() {
+      return request.auth != null
+        && request.auth.token.email is string
+        && !accountDeletionRequested();
+    }
+
+    function emailMatches(email) {
+      return signedIn()
+        && email is string
+        && email == request.auth.token.email.lower();
+    }
+
+    function memberPath(calendarId, uid) {
+      return /databases/$(database)/documents/calendars/$(calendarId)/members/$(uid);
+    }
+
+    function isCalendarOwner(calendarId) {
+      let calendar = /databases/$(database)/documents/calendars/$(calendarId);
+      return signedIn()
+        && !accountDeletionRequested()
+        && exists(calendar)
+        && get(calendar).data.ownerUid == request.auth.uid;
+    }
+
+    function isMember(calendarId) {
+      return signedIn()
+        && !accountDeletionRequested()
+        && (
+          exists(memberPath(calendarId, request.auth.uid))
+          || isCalendarOwner(calendarId)
+        );
+    }
+
+    function role(calendarId) {
+      return signedIn()
+        ? (
+          isCalendarOwner(calendarId)
+            ? 'owner'
+            : (
+              exists(memberPath(calendarId, request.auth.uid))
+                ? get(memberPath(calendarId, request.auth.uid)).data.role
+                : ''
+            )
+        )
+        : '';
+    }
+
+    function canManage(calendarId) {
+      return role(calendarId) in ['owner', 'moderator'];
+    }
+
+    function calendarDeletionInProgress(calendarId) {
+      let calendar = get(/databases/$(database)/documents/calendars/$(calendarId)).data;
+      let startedAt = calendar.get('deletionStartedAt', null);
+      return signedIn()
+        && calendar.ownerUid == request.auth.uid
+        && startedAt is timestamp
+        && request.time < startedAt + duration.value(5, 'm');
+    }
+
+    function validCalendarDeletionNotice(userUid, notificationId, notification) {
+      let calendarId = notification.get('calendarId', '');
+      return signedIn()
+        && userUid != request.auth.uid
+        && notification.keys().hasAll(['type', 'title', 'body', 'calendarId', 'createdAt'])
+        && notification.keys().hasOnly([
+          'type', 'title', 'body', 'calendarId', 'createdAt', 'readAt'
+        ])
+        && notification.type == 'calendarDeleted'
+        && notification.title == 'Calendario eliminado'
+        && notification.body is string
+        && notification.body.size() > 0
+        && notification.body.size() <= 240
+        && calendarId is string
+        && notificationId == 'calendar-deleted-' + calendarId
+        && notification.createdAt == request.time
+        && (
+          !notification.keys().hasAny(['readAt'])
+          || notification.readAt is timestamp
+        )
+        && exists(memberPath(calendarId, userUid))
+        && calendarDeletionInProgress(calendarId);
+    }
+
+    function validSenderName(calendarId, senderName) {
+      return senderName is string
+        && (
+          (senderName.size() >= 1 && senderName.size() <= 80)
+          || senderName == request.auth.token.get('name', '')
+          || senderName == request.auth.token.email
+          || (
+            exists(memberPath(calendarId, request.auth.uid))
+            && (
+              senderName == get(memberPath(calendarId, request.auth.uid)).data.get('name', '')
+              || senderName == get(memberPath(calendarId, request.auth.uid)).data.get('email', '')
+            )
+          )
+        );
+    }
+
+    function canParticipateInReopenedRound(roundData, uid) {
+      let reopenedForUids = roundData.get('reopenedForUids', []);
+      return roundData.get('reopenScope', 'all') == 'all'
+        || (
+          roundData.get('reopenScope', 'all') == 'requester'
+          && (
+            (reopenedForUids is list && reopenedForUids.hasAny([uid]))
+            || roundData.get('reopenedForUid', '') == uid
+          )
+        );
+    }
+
+    function canRequestLate(calendarId, roundId, uid) {
+      let path = /databases/$(database)/documents/calendars/$(calendarId)/rounds/$(roundId);
+      return exists(path)
+        && (
+          get(path).data.status == 'closed'
+          || (
+            get(path).data.status == 'open'
+            && get(path).data.get('reopenUntil', null) is timestamp
+            && request.time < get(path).data.reopenUntil
+            && get(path).data.get('reopenScope', 'all') == 'requester'
+            && !canParticipateInReopenedRound(get(path).data, uid)
+          )
+        );
+    }
+
+    function appendedCompletion(calendarId, roundId) {
+      let participationPath = /databases/$(database)/documents/calendars/$(calendarId)/participation/$(roundId + '__' + request.auth.uid);
+      return isMember(calendarId)
+        && resource.data.status == 'open'
+        && request.time <= (
+          resource.data.get('reopenUntil', null) is timestamp
+            ? resource.data.get('reopenUntil', null)
+            : resource.data.deadlineAt + duration.value(24, 'h')
+        )
+        && canParticipateInReopenedRound(resource.data, request.auth.uid)
+        && resource.data.completedUids is list
+        && request.resource.data.completedUids is list
+        && !resource.data.completedUids.hasAny([request.auth.uid])
+        && request.resource.data.completedUids.hasAll(resource.data.completedUids)
+        && request.resource.data.completedUids.size() == resource.data.completedUids.size() + 1
+        && request.resource.data.completedUids.hasAny([request.auth.uid])
+        && existsAfter(participationPath)
+        && getAfter(participationPath).data.completed == true;
+    }
+
+    function hasPendingInvitation(calendarId) {
+      return signedIn()
+        && exists(/databases/$(database)/documents/calendars/$(calendarId)/invitations/$(request.auth.token.email.lower()))
+        && get(/databases/$(database)/documents/calendars/$(calendarId)/invitations/$(request.auth.token.email.lower())).data.status == 'pending'
+        && emailMatches(get(/databases/$(database)/documents/calendars/$(calendarId)/invitations/$(request.auth.token.email.lower())).data.email);
+    }
+
+    function calendarCreateValid(data) {
+      return data.keys().hasAll([
+          'name', 'ownerUid', 'ownerName', 'eventType', 'eventName', 'recurrence',
+          'periodDays', 'customMode', 'customDates', 'customInterval', 'customCount',
+          'memberCount', 'createdAt',
+          'linkEnabled', 'previousDays', 'nextDays', 'extraDates', 'finalDateCount',
+          'monthlyCycleDay', 'weeklyCycleWeekday'
+        ])
+        && data.keys().hasOnly([
+          'name', 'ownerUid', 'ownerName', 'eventType', 'eventName', 'recurrence',
+          'periodDays', 'customMode', 'customDates', 'customInterval', 'customCount',
+          'memberCount', 'createdAt',
+          'linkEnabled', 'previousDays', 'nextDays', 'extraDates', 'finalDateCount',
+          'monthlyCycleDay', 'weeklyCycleWeekday'
+        ])
+        && data.name is string
+        && data.name.size() >= 2
+        && data.name.size() <= 60
+        && data.ownerUid == request.auth.uid
+        && data.ownerName is string
+        && data.eventType in ['roleplaying', 'meal', 'running', 'bowling', 'plans', 'custom']
+        && data.eventName is string
+        && data.recurrence in ['monthly', 'weekly', 'once', 'custom']
+        && data.periodDays is int
+        && data.periodDays >= 0
+        && data.periodDays <= 366
+        && data.customMode in ['once', 'dates', 'interval', 'count']
+        && data.customDates is list
+        && data.customDates.size() <= 52
+        && data.customInterval is int
+        && data.customInterval >= 0
+        && data.customInterval <= 366
+        && data.customCount is int
+        && data.customCount >= 0
+        && data.customCount <= 52
+        && data.memberCount == 1
+        && data.createdAt == request.time
+        && data.linkEnabled is bool
+        && data.previousDays is int
+        && data.previousDays >= 0
+        && data.previousDays <= 31
+        && data.nextDays is int
+        && data.nextDays >= 0
+        && data.nextDays <= 31
+        && data.extraDates is list
+        && data.extraDates.size() <= 62
+        && data.finalDateCount is int
+        && data.finalDateCount >= 1
+        && data.finalDateCount <= 31
+        && data.monthlyCycleDay is int
+        && data.monthlyCycleDay >= 1
+        && data.monthlyCycleDay <= 31
+        && data.weeklyCycleWeekday is int
+        && data.weeklyCycleWeekday >= 0
+        && data.weeklyCycleWeekday <= 6;
+    }
+
+    function dateVotingAllowed(roundData, date) {
+      let expirations = roundData.get('dateVotingExpiresAt', {});
+      let unlockedDates = roundData.get('unlockedPastDates', []);
+      let expiresAt = expirations is map ? expirations.get(date, null) : null;
+      return (expiresAt is timestamp && request.time < expiresAt)
+        || (unlockedDates is list && unlockedDates.hasAny([date]));
+    }
+
+    function roundIsOpen(calendarId, roundId) {
+      let path = /databases/$(database)/documents/calendars/$(calendarId)/rounds/$(roundId);
+      return exists(path) && get(path).data.status == 'open';
+    }
+
+    function roundContainsDate(calendarId, roundId, date) {
+      let path = /databases/$(database)/documents/calendars/$(calendarId)/rounds/$(roundId);
+      return roundIsOpen(calendarId, roundId)
+        && (
+          get(path).data.get('dateVotingExpiresAt', {}).keys().hasAny([date])
+          || get(path).data.get('availableDates', []).hasAny([date])
+          || get(path).data.get('candidateDates', []).hasAny([date])
+        );
+    }
+
+    function validAvailability(data, calendarId, recordId) {
+      let roundPath = /databases/$(database)/documents/calendars/$(calendarId)/rounds/$(data.roundId);
+      return data.keys().hasAll(['roundId', 'date', 'playerId', 'playerName', 'status', 'note', 'updatedAt'])
+        && data.keys().hasOnly(['roundId', 'date', 'playerId', 'playerName', 'status', 'note', 'updatedAt', 'reopenRequestId'])
+        && data.roundId is string
+        && data.date is string
+        && data.date.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && data.playerId is string
+        && data.playerName is string
+        && data.status in ['yes', 'cond', 'no']
+        && data.note is string
+        && data.note.size() <= 240
+        && (data.status != 'cond' || data.note.size() >= 1)
+        && data.updatedAt == request.time
+        && recordId == data.roundId + '__' + data.date + '__' + data.playerId
+        && exists(roundPath)
+        && get(roundPath).data.status == 'open'
+        && dateVotingAllowed(get(roundPath).data, data.date)
+        && exists(memberPath(calendarId, data.playerId));
+    }
+
+    function validParticipation(data, recordId) {
+      return data.keys().hasAll(['roundId', 'month', 'playerId', 'markedDates', 'completed', 'submittedAt'])
+        && data.keys().hasOnly(['roundId', 'month', 'playerId', 'markedDates', 'completed', 'submittedAt'])
+        && data.roundId is string
+        && data.month is string
+        && data.month == data.roundId
+        && data.playerId is string
+        && data.markedDates is list
+        && data.markedDates.size() <= 366
+        && data.completed is bool
+        && (data.submittedAt == null || data.submittedAt is timestamp)
+        && recordId == data.roundId + '__' + data.playerId;
+    }
+
+    function validProvisionalAvailability(data, calendarId, recordId) {
+      let requestPath = /databases/$(database)/documents/calendars/$(calendarId)/roundRequests/$(data.requestId);
+      let roundPath = /databases/$(database)/documents/calendars/$(calendarId)/rounds/$(data.roundId);
+      return data.keys().hasAll([
+          'roundId', 'date', 'playerId', 'playerName', 'status', 'note',
+          'requestId', 'requestAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'roundId', 'date', 'playerId', 'playerName', 'status', 'note',
+          'requestId', 'requestAt', 'updatedAt'
+        ])
+        && data.roundId is string
+        && data.date is string
+        && data.date.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && data.playerId == request.auth.uid
+        && data.playerName is string
+        && data.status in ['yes', 'cond', 'no', 'none']
+        && data.note is string
+        && data.note.size() <= 240
+        && (data.status != 'cond' || data.note.size() >= 1)
+        && data.requestId == data.roundId + '__' + data.playerId
+        && data.requestAt is timestamp
+        && data.updatedAt == request.time
+        && recordId == data.roundId + '__' + data.date + '__' + data.playerId
+        && exists(memberPath(calendarId, data.playerId))
+        && exists(requestPath)
+        && get(requestPath).data.uid == data.playerId
+        && get(requestPath).data.status == 'pending'
+        && get(requestPath).data.requestedAt == data.requestAt
+        && request.time < data.requestAt + duration.value(24, 'h')
+        && exists(roundPath)
+        && get(roundPath).data.status == 'open'
+        && dateVotingAllowed(get(roundPath).data, data.date)
+        && canRequestLate(calendarId, data.roundId, data.playerId);
+    }
+
+    function canWriteRound(calendarId, roundId, playerId, reopenRequestId) {
+      let path = /databases/$(database)/documents/calendars/$(calendarId)/rounds/$(roundId);
+      return exists(path)
+        && (
+          (get(path).data.status == 'open'
+            && canParticipateInReopenedRound(get(path).data, playerId)
+            && request.time <= (
+              get(path).data.get('reopenUntil', null) is timestamp
+                ? get(path).data.get('reopenUntil', null)
+                : get(path).data.deadlineAt + duration.value(24, 'h')
+            ))
+          || (
+            reopenRequestId is string
+            && reopenRequestId != ''
+            && exists(/databases/$(database)/documents/calendars/$(calendarId)/roundRequests/$(reopenRequestId))
+            && get(/databases/$(database)/documents/calendars/$(calendarId)/roundRequests/$(reopenRequestId)).data.uid == playerId
+            && get(/databases/$(database)/documents/calendars/$(calendarId)/roundRequests/$(reopenRequestId)).data.status == 'pending'
+            && request.time < get(/databases/$(database)/documents/calendars/$(calendarId)/roundRequests/$(reopenRequestId)).data.requestedAt + duration.value(24, 'h')
+          )
+        );
+    }
+
+    function approvedReopenRequest(calendarId, roundId, uid) {
+      let path = /databases/$(database)/documents/calendars/$(calendarId)/roundRequests/$(roundId + '__' + uid);
+      return uid is string
+        && uid.size() > 0
+        && exists(memberPath(calendarId, uid))
+        && exists(path)
+        && get(path).data.status == 'pending'
+        && request.time < get(path).data.requestedAt + duration.value(24, 'h')
+        && existsAfter(path)
+        && getAfter(path).data.status == 'approved'
+        && getAfter(path).data.roundId == roundId
+        && getAfter(path).data.uid == uid
+        && getAfter(path).data.reviewedBy == request.auth.uid
+        && getAfter(path).data.reviewedAt == request.time;
+    }
+
+    function validReopenWindow(data) {
+      let reopenedForUids = data.get('reopenedForUids', []);
+      return data.reopenUntil is timestamp
+        && data.reopenUntil > request.time
+        && data.reopenUntil <= request.time + duration.value(168, 'h')
+        && data.reopenScope in ['requester', 'all']
+        && data.reopenedForUid is string
+        && reopenedForUids is list
+        && reopenedForUids.size() <= 100
+        && reopenedForUids.hasAny([data.reopenedForUid])
+        && data.reopenedBy == request.auth.uid
+        && data.reopenedAt == request.time
+        && data.resultsSentAt == null
+        && data.selectionNoticeSentAt == null
+        && data.selectionFinalizedAt == null;
+    }
+
+    function validRound(data, roundId) {
+      return data.keys().hasAll(['roundId', 'startDate', 'endDate', 'recurrence', 'deadlineAt', 'status', 'createdAt', 'createdBy', 'selectedDates'])
+        && data.roundId == roundId
+        && data.startDate is string
+        && data.startDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && data.endDate is string
+        && data.endDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && data.startDate <= data.endDate
+        && data.recurrence in ['monthly', 'weekly', 'once', 'custom']
+        && data.deadlineAt is timestamp
+        && data.status in ['open', 'closed']
+        && data.createdAt is timestamp
+        && data.createdBy is string
+        && data.selectedDates is list
+        && data.completedUids is list
+        && (!data.keys().hasAny(['dateVotingExpiresAt']) || data.dateVotingExpiresAt is map)
+        && (!data.keys().hasAny(['unlockedPastDates'])
+          || (data.unlockedPastDates is list && data.unlockedPastDates.size() <= 366));
+    }
+
+    function validAutomaticFinalSelection(data) {
+      let finalizedAt = data.get('selectionFinalizedAt', null);
+      let finalizedBy = data.get('selectionFinalizedBy', null);
+      return (finalizedAt == null && finalizedBy == null)
+        || (
+          finalizedAt == request.time
+          && finalizedBy == 'automatic'
+          && data.selectedDates is list
+          && data.selectedDates.size() > 0
+        );
+    }
+
+    function validSelectionProposal(data, calendarId) {
+      let roundPath = /databases/$(database)/documents/calendars/$(calendarId)/rounds/$(data.roundId);
+      return data.keys().hasAll([
+          'entryType', 'status', 'yesVotes', 'noVotes', 'resolvedAt',
+          'roundId', 'selected', 'previous', 'changed', 'reason',
+          'moderatorUid', 'moderatorName', 'changedAt'
+        ])
+        && data.keys().hasOnly([
+          'entryType', 'status', 'yesVotes', 'noVotes', 'resolvedAt',
+          'roundId', 'selected', 'previous', 'changed', 'reason',
+          'moderatorUid', 'moderatorName', 'changedAt', 'votingMode'
+        ])
+        && data.entryType == 'proposal'
+        && data.status == 'pending'
+        && data.yesVotes is list
+        && data.yesVotes.size() == 0
+        && data.noVotes is list
+        && data.noVotes.size() == 0
+        && data.resolvedAt == null
+        && data.roundId is string
+        && data.selected is list
+        && data.selected.size() > 0
+        && data.selected.size() <= 366
+        && data.selected.size() == get(/databases/$(database)/documents/calendars/$(calendarId)).data.get('finalDateCount', 1)
+        && data.previous is list
+        && data.previous.size() <= 366
+        && data.changed == true
+        && data.selected != data.previous
+        && data.reason is string
+        && data.reason.size() <= 240
+        && data.votingMode in ['majority', 'unanimous']
+        && data.moderatorUid == request.auth.uid
+        && data.moderatorName is string
+        && data.moderatorName.size() <= 80
+        && data.changedAt == request.time
+        && get(/databases/$(database)/documents/calendars/$(calendarId)).data.memberCount > 1
+        && exists(roundPath)
+        && get(roundPath).data.status == 'closed'
+        && get(roundPath).data.roundId == data.roundId
+        && get(roundPath).data.selectedDates == data.previous
+        && get(roundPath).data.get('dateVotingExpiresAt', {}) is map
+        && data.selected.hasOnly(get(roundPath).data.dateVotingExpiresAt.keys());
+    }
+
+    function addsSelectionYesVote(oldYes, oldNo, newYes, newNo, uid) {
+      return newYes.size() == oldYes.size() + 1
+        && newYes.hasAll(oldYes)
+        && newYes.hasAny([uid])
+        && !oldYes.hasAny([uid])
+        && !oldNo.hasAny([uid])
+        && newNo == oldNo;
+    }
+
+    function addsSelectionNoVote(oldYes, oldNo, newYes, newNo, uid) {
+      return newNo.size() == oldNo.size() + 1
+        && newNo.hasAll(oldNo)
+        && newNo.hasAny([uid])
+        && !oldNo.hasAny([uid])
+        && !oldYes.hasAny([uid])
+        && newYes == oldYes;
+    }
+
+    function approvesSelectionProposalVote(yesVotes, noVotes, eligibleCount) {
+      return yesVotes.size() + noVotes.size() >= eligibleCount
+        && yesVotes.size() > noVotes.size();
+    }
+
+    function rejectsSelectionProposalVote(yesVotes, noVotes, eligibleCount) {
+      let votesCast = yesVotes.size() + noVotes.size();
+      let remainingVotes = eligibleCount > votesCast ? eligibleCount - votesCast : 0;
+      return (votesCast >= eligibleCount && yesVotes.size() <= noVotes.size())
+        || (votesCast < eligibleCount && yesVotes.size() + remainingVotes <= noVotes.size());
+    }
+
+    function validApprovedProposalRound(calendarId, proposalId, proposal) {
+      let roundPath = /databases/$(database)/documents/calendars/$(calendarId)/rounds/$(proposal.roundId);
+      return existsAfter(roundPath)
+        && (
+          get(roundPath).data.get('pendingProposalId', null) == null
+          || get(roundPath).data.get('pendingProposalId', null) == proposalId
+        )
+        && getAfter(roundPath).data.status == 'closed'
+        && getAfter(roundPath).data.selectedDates == proposal.selected
+        && getAfter(roundPath).data.acceptedProposalId == proposalId
+        && getAfter(roundPath).data.get('pendingProposalId', null) == null
+        && getAfter(roundPath).data.selectionFinalizedAt == request.time
+        && getAfter(roundPath).data.selectionFinalizedBy == proposal.moderatorUid
+        && getAfter(roundPath).data.selectionReason == proposal.reason
+        && getAfter(roundPath).data.selectionNoticeSentAt == null;
+    }
+
+    function validRejectedProposalRound(calendarId, proposalId, proposal) {
+      let roundPath = /databases/$(database)/documents/calendars/$(calendarId)/rounds/$(proposal.roundId);
+      return existsAfter(roundPath)
+        && (
+          get(roundPath).data.get('pendingProposalId', null) == null
+          || get(roundPath).data.get('pendingProposalId', null) == proposalId
+        )
+        && getAfter(roundPath).data.status == 'closed'
+        && getAfter(roundPath).data.selectedDates == proposal.previous
+        && getAfter(roundPath).data.get('pendingProposalId', null) == null;
+    }
+
+    function validLegacySelectionMigration(calendarId, entryId) {
+      let legacy = resource.data;
+      let updated = request.resource.data;
+      let roundPath = /databases/$(database)/documents/calendars/$(calendarId)/rounds/$(legacy.roundId);
+      return canManage(calendarId)
+        && !legacy.keys().hasAny(['entryType'])
+        && legacy.changed == true
+        && legacy.roundId is string
+        && legacy.selected is list
+        && legacy.previous is list
+        && legacy.moderatorUid is string
+        && updated.diff(legacy).affectedKeys().hasOnly([
+          'entryType', 'status', 'yesVotes', 'noVotes', 'resolvedAt', 'votingMode'
+        ])
+        && updated.entryType == 'proposal'
+        && updated.status == 'pending'
+        && updated.votingMode == 'majority'
+        && updated.yesVotes is list
+        && updated.yesVotes.size() == 0
+        && updated.noVotes is list
+        && updated.noVotes.size() == 0
+        && updated.resolvedAt == null
+        && get(/databases/$(database)/documents/calendars/$(calendarId)).data.memberCount > 1
+        && exists(roundPath)
+        && get(roundPath).data.status == 'closed'
+        && get(roundPath).data.selectedDates == legacy.selected
+        && get(roundPath).data.selectionFinalizedBy == legacy.moderatorUid
+        && get(roundPath).data.get('acceptedProposalId', null) == null
+        && existsAfter(roundPath)
+        && getAfter(roundPath).data.selectedDates == legacy.previous
+        && getAfter(roundPath).data.pendingProposalId == entryId
+        && getAfter(roundPath).data.selectionNoticeSentAt == null;
+    }
+
+    function validSelectionProposalVote(calendarId, proposalId) {
+      let proposal = resource.data;
+      let updated = request.resource.data;
+      let oldYes = proposal.get('yesVotes', []);
+      let oldNo = proposal.get('noVotes', []);
+      let newYes = updated.get('yesVotes', []);
+      let newNo = updated.get('noVotes', []);
+      let roundPath = /databases/$(database)/documents/calendars/$(calendarId)/rounds/$(proposal.roundId);
+      let memberCount = get(/databases/$(database)/documents/calendars/$(calendarId)).data.memberCount;
+      let eligibleCount = memberCount - (exists(memberPath(calendarId, proposal.moderatorUid)) ? 1 : 0);
+      return isMember(calendarId)
+        && proposal.entryType == 'proposal'
+        && proposal.status == 'pending'
+        && proposal.moderatorUid != request.auth.uid
+        && oldYes is list
+        && oldNo is list
+        && newYes is list
+        && newNo is list
+        && newYes.size() <= 1000
+        && newNo.size() <= 1000
+        && proposal.roundId is string
+        && exists(roundPath)
+        && get(roundPath).data.status == 'closed'
+        && get(roundPath).data.selectedDates == proposal.previous
+        && updated.diff(proposal).affectedKeys().hasOnly([
+          'yesVotes', 'noVotes', 'status', 'resolvedAt'
+        ])
+        && (
+          addsSelectionYesVote(oldYes, oldNo, newYes, newNo, request.auth.uid)
+          || addsSelectionNoVote(oldYes, oldNo, newYes, newNo, request.auth.uid)
+        )
+        && (
+          (
+            updated.status == 'approved'
+            && (
+              (
+                proposal.votingMode == 'unanimous'
+                && newNo.size() == 0
+                && newYes.size() == eligibleCount
+              )
+              || (
+                proposal.votingMode != 'unanimous'
+                && approvesSelectionProposalVote(newYes, newNo, eligibleCount)
+              )
+            )
+            && updated.resolvedAt == request.time
+            && validApprovedProposalRound(calendarId, proposalId, proposal)
+          )
+          || (
+            updated.status == 'rejected'
+            && (
+              (
+                proposal.votingMode == 'unanimous'
+                && newNo.size() > 0
+              )
+              || (
+                proposal.votingMode != 'unanimous'
+                && rejectsSelectionProposalVote(newYes, newNo, eligibleCount)
+              )
+            )
+            && updated.resolvedAt == request.time
+            && validRejectedProposalRound(calendarId, proposalId, proposal)
+          )
+          || (
+            updated.status == 'pending'
+            && !approvesSelectionProposalVote(newYes, newNo, eligibleCount)
+            && !rejectsSelectionProposalVote(newYes, newNo, eligibleCount)
+            && updated.resolvedAt == null
+          )
+        );
+    }
+
+    match /calendars/{calendarId} {
+      allow create: if signedIn() && calendarCreateValid(request.resource.data);
+      allow get: if signedIn()
+        && !accountDeletionRequested()
+        && (
+          isMember(calendarId)
+          || resource.data.ownerUid == request.auth.uid
+          || resource.data.linkEnabled == true
+          || hasPendingInvitation(calendarId)
+        );
+      allow list: if isMember(calendarId)
+        || (signedIn() && !accountDeletionRequested() && resource.data.ownerUid == request.auth.uid);
+      allow update: if canManage(calendarId)
+        && request.resource.data.ownerUid == resource.data.ownerUid
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'name', 'ownerName', 'linkEnabled', 'previousDays', 'nextDays', 'extraDates',
+          'finalDateCount', 'memberCount'
+        ])
+        && request.resource.data.name is string
+        && request.resource.data.name.size() >= 2
+        && request.resource.data.name.size() <= 60
+        && request.resource.data.linkEnabled is bool
+        && request.resource.data.previousDays is int
+        && request.resource.data.previousDays >= 0
+        && request.resource.data.previousDays <= 31
+        && request.resource.data.nextDays is int
+        && request.resource.data.nextDays >= 0
+        && request.resource.data.nextDays <= 31
+        && request.resource.data.extraDates is list
+        && request.resource.data.extraDates.size() <= 62
+        && (
+          !request.resource.data.diff(resource.data).affectedKeys().hasAny(['finalDateCount'])
+          || (
+            request.resource.data.finalDateCount is int
+            && request.resource.data.finalDateCount >= 1
+            && request.resource.data.finalDateCount <= 31
+          )
+        )
+        && request.resource.data.memberCount is int
+        && request.resource.data.memberCount >= 1
+        && request.resource.data.memberCount <= 1000
+        && (
+          !request.resource.data.diff(resource.data).affectedKeys().hasAny(['ownerName'])
+          || (
+            request.auth.uid == resource.data.ownerUid
+            && request.resource.data.ownerName is string
+            && request.resource.data.ownerName.size() >= 2
+            && request.resource.data.ownerName.size() <= 40
+          )
+        )
+        || (
+          signedIn()
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['memberCount'])
+          && request.resource.data.memberCount == resource.data.memberCount + 1
+          && existsAfter(memberPath(calendarId, request.auth.uid))
+          && !exists(memberPath(calendarId, request.auth.uid))
+          && emailMatches(getAfter(memberPath(calendarId, request.auth.uid)).data.email)
+        )
+        || (
+          signedIn()
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['memberCount'])
+          && resource.data.memberCount is int
+          && request.resource.data.memberCount == resource.data.memberCount - 1
+          && request.resource.data.memberCount >= 1
+          && exists(memberPath(calendarId, request.auth.uid))
+          && get(memberPath(calendarId, request.auth.uid)).data.role in ['member', 'moderator']
+          && !existsAfter(memberPath(calendarId, request.auth.uid))
+        )
+        || (
+          signedIn()
+          && request.auth.uid == resource.data.ownerUid
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['deletionStartedAt'])
+          && (
+            request.resource.data.deletionStartedAt == request.time
+            || request.resource.data.deletionStartedAt == null
+          )
+        );
+      allow delete: if signedIn() && resource.data.ownerUid == request.auth.uid;
+
+      match /members/{memberUid} {
+        allow get, list: if signedIn()
+          && (
+            request.auth.uid == memberUid
+            || resource.data.uid == request.auth.uid
+            || emailMatches(resource.data.email)
+            || isMember(calendarId)
+          );
+
+        allow create: if signedIn()
+          && memberUid == request.resource.data.uid
+          && request.resource.data.name is string
+          && request.resource.data.joinedAt == request.time
+          && request.resource.data.keys().hasOnly(['uid', 'email', 'name', 'role', 'joinedAt'])
+          && request.resource.data.role is string
+          && (
+            (
+              memberUid == request.auth.uid
+              && emailMatches(request.resource.data.email)
+              && getAfter(/databases/$(database)/documents/calendars/$(calendarId)).data.ownerUid == request.auth.uid
+              && request.resource.data.role == 'owner')
+            || (
+              canManage(calendarId)
+              && exists(/databases/$(database)/documents/calendars/$(calendarId)/accessRequests/$(memberUid))
+              && get(/databases/$(database)/documents/calendars/$(calendarId)/accessRequests/$(memberUid)).data.uid == memberUid
+              && get(/databases/$(database)/documents/calendars/$(calendarId)/accessRequests/$(memberUid)).data.status == 'pending'
+              && getAfter(/databases/$(database)/documents/calendars/$(calendarId)/accessRequests/$(memberUid)).data.status == 'approved'
+              && request.resource.data.email == get(/databases/$(database)/documents/calendars/$(calendarId)/accessRequests/$(memberUid)).data.email
+              && request.resource.data.name == get(/databases/$(database)/documents/calendars/$(calendarId)/accessRequests/$(memberUid)).data.name
+              && (
+                request.resource.data.role == 'member'
+                || (
+                  request.resource.data.role == 'moderator'
+                  && exists(/databases/$(database)/documents/calendars/$(calendarId)/invitations/$(request.resource.data.email.lower()))
+                  && get(/databases/$(database)/documents/calendars/$(calendarId)/invitations/$(request.resource.data.email.lower())).data.status == 'pending'
+                  && get(/databases/$(database)/documents/calendars/$(calendarId)/invitations/$(request.resource.data.email.lower())).data.role == 'moderator'
+                  && emailMatches(get(/databases/$(database)/documents/calendars/$(calendarId)/invitations/$(request.resource.data.email.lower())).data.email)
+                )
+              ))
+          );
+        allow update: if canManage(calendarId)
+          && get(/databases/$(database)/documents/calendars/$(calendarId)).data.ownerUid == request.auth.uid
+          && resource.data.role != 'owner'
+          && request.resource.data.uid == resource.data.uid
+          && request.resource.data.email == resource.data.email
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['role'])
+          && request.resource.data.role in ['member', 'moderator']
+          || (
+            signedIn()
+            && memberUid == request.auth.uid
+            && request.resource.data.uid == resource.data.uid
+            && request.resource.data.email == resource.data.email
+            && request.resource.data.role == resource.data.role
+            && request.resource.data.joinedAt == resource.data.joinedAt
+            && request.resource.data.name is string
+            && request.resource.data.name.size() >= 2
+            && request.resource.data.name.size() <= 40
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name'])
+          );
+        allow delete: if canManage(calendarId)
+          && (
+            resource.data.role != 'owner'
+            || (
+              request.auth.uid == get(/databases/$(database)/documents/calendars/$(calendarId)).data.ownerUid
+              && memberUid == request.auth.uid
+            )
+          )
+          || (
+            signedIn()
+            && request.auth.uid == memberUid
+            && resource.data.uid == request.auth.uid
+            && resource.data.role in ['member', 'moderator']
+            && getAfter(/databases/$(database)/documents/calendars/$(calendarId)).data.memberCount
+              == get(/databases/$(database)/documents/calendars/$(calendarId)).data.memberCount - 1
+          );
+      }
+
+      match /invitations/{email} {
+        allow get, list: if signedIn()
+          && (
+            emailMatches(resource.data.email)
+            || canManage(calendarId)
+          );
+        allow create: if isMember(calendarId)
+          && request.resource.data.keys().hasAll(['email', 'role', 'status', 'invitedBy', 'invitedAt'])
+          && request.resource.data.keys().hasOnly(['email', 'role', 'status', 'invitedBy', 'invitedAt'])
+          && request.resource.data.email == email
+          && request.resource.data.role in ['member', 'moderator']
+          && (canManage(calendarId) || request.resource.data.role == 'member')
+          && request.resource.data.status == 'pending'
+          && request.resource.data.invitedBy == request.auth.uid
+          && request.resource.data.invitedAt == request.time;
+        allow update: if canManage(calendarId)
+          && request.resource.data.keys().hasAll(['email', 'role', 'status', 'invitedBy', 'invitedAt'])
+          && request.resource.data.keys().hasOnly(['email', 'role', 'status', 'invitedBy', 'invitedAt', 'invitationNoticeSentAt'])
+          && request.resource.data.email == email
+          && request.resource.data.role in ['member', 'moderator']
+          && request.resource.data.status == 'pending'
+          && request.resource.data.invitedBy == request.auth.uid
+          && request.resource.data.invitedAt == request.time;
+        allow delete: if canManage(calendarId);
+      }
+
+      match /accessRequests/{requestUid} {
+        allow get, list: if signedIn()
+          && (
+            request.auth.uid == requestUid
+            || canManage(calendarId)
+          );
+        allow create: if signedIn()
+          && request.auth.uid == requestUid
+          && (
+            get(/databases/$(database)/documents/calendars/$(calendarId)).data.linkEnabled == true
+            || hasPendingInvitation(calendarId)
+          )
+          && request.resource.data.keys().hasAll(['uid', 'email', 'name', 'status', 'requestedAt'])
+          && request.resource.data.keys().hasOnly(['uid', 'email', 'name', 'status', 'requestedAt'])
+          && request.resource.data.uid == request.auth.uid
+          && emailMatches(request.resource.data.email)
+          && request.resource.data.status == 'pending'
+          && request.resource.data.name is string
+          && request.resource.data.requestedAt == request.time;
+        allow update: if (
+            canManage(calendarId)
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'reviewedAt'])
+            && request.resource.data.status in ['approved', 'rejected']
+            && request.resource.data.reviewedAt == request.time
+          ) || (
+            signedIn()
+            && request.auth.uid == requestUid
+            && resource.data.status == 'rejected'
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+              'status', 'requestedAt', 'notificationSentAt', 'decisionNoticeSentAt'
+            ])
+            && request.resource.data.status == 'pending'
+            && request.resource.data.requestedAt == request.time
+            && request.resource.data.get('notificationSentAt', null) == null
+            && request.resource.data.get('decisionNoticeSentAt', null) == null
+          );
+        allow delete: if canManage(calendarId) || (signedIn() && request.auth.uid == requestUid);
+      }
+
+      match /rounds/{roundId} {
+        allow get, list: if isMember(calendarId);
+        allow create: if validRound(request.resource.data, roundId)
+          && request.resource.data.dateVotingExpiresAt is map
+          && request.resource.data.unlockedPastDates is list
+          && request.resource.data.createdBy == request.auth.uid
+          && (
+            canManage(calendarId)
+            || getAfter(/databases/$(database)/documents/calendars/$(calendarId)).data.ownerUid == request.auth.uid
+          );
+        allow update: if (
+            canManage(calendarId)
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+              'dateVotingExpiresAt', 'unlockedPastDates'
+            ])
+            && request.resource.data.dateVotingExpiresAt is map
+            && request.resource.data.dateVotingExpiresAt.keys().size() <= 366
+            && request.resource.data.unlockedPastDates is list
+            && request.resource.data.unlockedPastDates.size() <= 366
+            && request.resource.data.dateVotingExpiresAt.keys()
+              .hasAll(request.resource.data.unlockedPastDates)
+          )
+          || (
+            canManage(calendarId)
+            && validRound(request.resource.data, roundId)
+            && (
+              (
+                resource.data.status == 'open'
+                && request.resource.data.status == 'closed'
+                && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                  'status', 'closedAt', 'closedBy', 'candidateDates',
+                  'availableDates', 'selectedDates', 'selectionFinalizedAt',
+                  'selectionFinalizedBy'
+                ])
+                && request.resource.data.closedAt == request.time
+                && request.resource.data.closedBy == request.auth.uid
+                && validAutomaticFinalSelection(request.resource.data)
+                && request.resource.data.candidateDates is list
+                && request.resource.data.availableDates is list
+                && request.resource.data.selectedDates is list
+              )
+              || (
+                resource.data.status == 'closed'
+                && request.resource.data.status == 'open'
+                && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                  'status', 'reopenUntil', 'reopenScope', 'reopenedForUid',
+                  'reopenedForUids', 'reopenedBy', 'reopenedAt', 'resultsSentAt',
+                  'selectionNoticeSentAt', 'selectionFinalizedAt', 'completedUids'
+                ])
+                && validReopenWindow(request.resource.data)
+                && (
+                  approvedReopenRequest(
+                    calendarId, roundId, request.resource.data.reopenedForUid
+                  )
+                  || (
+                    request.resource.data.reopenScope == 'all'
+                    && request.resource.data.reopenedForUid == request.auth.uid
+                  )
+                )
+              )
+              || (
+                resource.data.status == 'open'
+                && request.resource.data.status == 'open'
+                && resource.data.reopenUntil is timestamp
+                && request.time < resource.data.reopenUntil
+                && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                  'reopenUntil', 'reopenScope', 'reopenedForUid',
+                  'reopenedForUids', 'reopenedBy', 'reopenedAt',
+                  'resultsSentAt', 'selectionNoticeSentAt',
+                  'selectionFinalizedAt', 'completedUids'
+                ])
+                && validReopenWindow(request.resource.data)
+                && approvedReopenRequest(
+                  calendarId, roundId, request.resource.data.reopenedForUid
+                )
+              )
+              || (
+                !(resource.data.status == 'open' && request.resource.data.status == 'closed')
+                && !(resource.data.status == 'closed' && request.resource.data.status == 'open')
+                && !request.resource.data.diff(resource.data).affectedKeys().hasAny([
+                  'reopenUntil', 'reopenScope', 'reopenedForUid',
+                  'reopenedForUids', 'reopenedBy', 'reopenedAt'
+                ])
+                && !request.resource.data.diff(resource.data).affectedKeys().hasAny([
+                  'selectedDates', 'selectionFinalizedAt', 'selectionFinalizedBy',
+                  'selectionReason', 'selectionNoticeSentAt', 'acceptedProposalId',
+                  'pendingProposalId'
+                ])
+              )
+            )
+          )
+          || (
+            isMember(calendarId)
+            && resource.data.status == 'closed'
+            && request.resource.data.status == 'closed'
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+              'selectedDates', 'selectionFinalizedAt', 'selectionFinalizedBy',
+              'selectionReason', 'selectionNoticeSentAt', 'acceptedProposalId',
+              'pendingProposalId'
+            ])
+            && request.resource.data.acceptedProposalId is string
+            && request.resource.data.get('pendingProposalId', null) == null
+            && (
+              resource.data.get('pendingProposalId', null) == null
+              || resource.data.get('pendingProposalId', null) == request.resource.data.acceptedProposalId
+            )
+            && exists(/databases/$(database)/documents/calendars/$(calendarId)/selectionHistory/$(request.resource.data.acceptedProposalId))
+            && get(/databases/$(database)/documents/calendars/$(calendarId)/selectionHistory/$(request.resource.data.acceptedProposalId)).data.status == 'pending'
+            && getAfter(/databases/$(database)/documents/calendars/$(calendarId)/selectionHistory/$(request.resource.data.acceptedProposalId)).data.status == 'approved'
+            && getAfter(/databases/$(database)/documents/calendars/$(calendarId)/selectionHistory/$(request.resource.data.acceptedProposalId)).data.resolvedAt == request.time
+            && getAfter(/databases/$(database)/documents/calendars/$(calendarId)/selectionHistory/$(request.resource.data.acceptedProposalId)).data.roundId == roundId
+            && getAfter(/databases/$(database)/documents/calendars/$(calendarId)/selectionHistory/$(request.resource.data.acceptedProposalId)).data.previous == resource.data.selectedDates
+            && request.resource.data.selectedDates == getAfter(/databases/$(database)/documents/calendars/$(calendarId)/selectionHistory/$(request.resource.data.acceptedProposalId)).data.selected
+            && request.resource.data.selectionFinalizedAt == request.time
+            && request.resource.data.selectionFinalizedBy == getAfter(/databases/$(database)/documents/calendars/$(calendarId)/selectionHistory/$(request.resource.data.acceptedProposalId)).data.moderatorUid
+            && request.resource.data.selectionReason == getAfter(/databases/$(database)/documents/calendars/$(calendarId)/selectionHistory/$(request.resource.data.acceptedProposalId)).data.reason
+            && request.resource.data.selectionNoticeSentAt == null
+          )
+          || (
+            canManage(calendarId)
+            && resource.data.status == 'closed'
+            && request.resource.data.status == 'closed'
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+              'selectedDates', 'selectionNoticeSentAt', 'pendingProposalId'
+            ])
+            && request.resource.data.pendingProposalId is string
+            && exists(/databases/$(database)/documents/calendars/$(calendarId)/selectionHistory/$(request.resource.data.pendingProposalId))
+            && !get(/databases/$(database)/documents/calendars/$(calendarId)/selectionHistory/$(request.resource.data.pendingProposalId)).data.keys().hasAny(['entryType'])
+            && get(/databases/$(database)/documents/calendars/$(calendarId)/selectionHistory/$(request.resource.data.pendingProposalId)).data.selected == resource.data.selectedDates
+            && get(/databases/$(database)/documents/calendars/$(calendarId)/selectionHistory/$(request.resource.data.pendingProposalId)).data.moderatorUid == resource.data.selectionFinalizedBy
+            && getAfter(/databases/$(database)/documents/calendars/$(calendarId)/selectionHistory/$(request.resource.data.pendingProposalId)).data.entryType == 'proposal'
+            && getAfter(/databases/$(database)/documents/calendars/$(calendarId)/selectionHistory/$(request.resource.data.pendingProposalId)).data.status == 'pending'
+            && getAfter(/databases/$(database)/documents/calendars/$(calendarId)/selectionHistory/$(request.resource.data.pendingProposalId)).data.selected == resource.data.selectedDates
+            && request.resource.data.selectedDates == getAfter(/databases/$(database)/documents/calendars/$(calendarId)/selectionHistory/$(request.resource.data.pendingProposalId)).data.previous
+            && request.resource.data.selectionNoticeSentAt == null
+          )
+          || (
+            isMember(calendarId)
+            && resource.data.status == 'closed'
+            && request.resource.data.status == 'closed'
+            && resource.data.pendingProposalId is string
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['pendingProposalId'])
+            && request.resource.data.pendingProposalId == null
+            && exists(/databases/$(database)/documents/calendars/$(calendarId)/selectionHistory/$(resource.data.pendingProposalId))
+            && get(/databases/$(database)/documents/calendars/$(calendarId)/selectionHistory/$(resource.data.pendingProposalId)).data.status == 'pending'
+            && getAfter(/databases/$(database)/documents/calendars/$(calendarId)/selectionHistory/$(resource.data.pendingProposalId)).data.status == 'rejected'
+            && getAfter(/databases/$(database)/documents/calendars/$(calendarId)/selectionHistory/$(resource.data.pendingProposalId)).data.resolvedAt == request.time
+            && getAfter(/databases/$(database)/documents/calendars/$(calendarId)/selectionHistory/$(resource.data.pendingProposalId)).data.previous == resource.data.selectedDates
+          )
+          || (
+            appendedCompletion(calendarId, roundId)
+            && request.resource.data.status == 'open'
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['completedUids'])
+          )
+          || (
+            appendedCompletion(calendarId, roundId)
+            && request.resource.data.status == 'closed'
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+              'completedUids', 'status', 'closedAt', 'closedBy', 'candidateDates',
+              'availableDates', 'selectedDates', 'selectionFinalizedAt',
+              'selectionFinalizedBy'
+            ])
+            && request.resource.data.closedAt == request.time
+            && request.resource.data.closedBy == request.auth.uid
+            && validAutomaticFinalSelection(request.resource.data)
+            && request.resource.data.candidateDates is list
+            && request.resource.data.availableDates is list
+            && request.resource.data.selectedDates is list
+            && resource.data.deadlineAt is timestamp
+            && request.time >= resource.data.deadlineAt
+            && (!(resource.data.get('reopenUntil', null) is timestamp)
+              || request.time >= resource.data.get('reopenUntil', null))
+            && request.resource.data.completedUids.size()
+              >= get(/databases/$(database)/documents/calendars/$(calendarId)).data.memberCount
+          )
+          || (
+            isMember(calendarId)
+            && resource.data.status == 'open'
+            && request.resource.data.status == 'closed'
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+              'status', 'closedAt', 'closedBy', 'candidateDates',
+              'availableDates', 'selectedDates', 'selectionFinalizedAt',
+              'selectionFinalizedBy', 'completedUids'
+            ])
+            && request.resource.data.closedAt == request.time
+            && request.resource.data.closedBy == 'automatic'
+            && validAutomaticFinalSelection(request.resource.data)
+            && request.resource.data.candidateDates is list
+            && request.resource.data.availableDates is list
+            && request.resource.data.selectedDates is list
+            && resource.data.deadlineAt is timestamp
+            && (
+              (
+                resource.data.get('reopenUntil', null) is timestamp
+                && request.time >= resource.data.get('reopenUntil', null)
+              )
+              || (
+                !(resource.data.get('reopenUntil', null) is timestamp)
+                && request.time >= resource.data.deadlineAt
+                && (
+                  (
+                    resource.data.completedUids is list
+                    && resource.data.completedUids.size()
+                      >= get(/databases/$(database)/documents/calendars/$(calendarId)).data.memberCount
+                  )
+                  || request.time >= resource.data.deadlineAt + duration.value(24, 'h')
+                )
+              )
+              || (
+                resource.data.reopenScope == 'requester'
+                && resource.data.reopenedForUids is list
+                && resource.data.reopenedForUids.size() > 0
+                && request.resource.data.completedUids is list
+                && request.resource.data.completedUids.hasAll(resource.data.reopenedForUids)
+              )
+            )
+          )
+          );
+        allow delete: if canManage(calendarId);
+      }
+
+      match /availability/{recordId} {
+        allow get, list: if isMember(calendarId);
+        allow create, update: if isMember(calendarId)
+          && (
+            request.resource.data.playerId == request.auth.uid
+            || canManage(calendarId)
+          )
+          && validAvailability(request.resource.data, calendarId, recordId)
+          && (
+            canManage(calendarId)
+            || canWriteRound(calendarId, request.resource.data.roundId, request.auth.uid, request.resource.data.get('reopenRequestId', ''))
+          );
+        allow delete: if isMember(calendarId)
+          && roundIsOpen(calendarId, resource.data.roundId)
+          && (
+            canManage(calendarId)
+            || (
+              resource.data.playerId == request.auth.uid
+              && canWriteRound(calendarId, resource.data.roundId, resource.data.playerId, resource.data.roundId + '__' + resource.data.playerId)
+            )
+          )
+          && recordId == resource.data.roundId + '__' + resource.data.date + '__' + resource.data.playerId;
+      }
+
+      match /provisionalAvailability/{recordId} {
+        allow get, list: if isMember(calendarId)
+          && (canManage(calendarId) || resource.data.playerId == request.auth.uid);
+        allow create, update: if isMember(calendarId)
+          && request.resource.data.playerId == request.auth.uid
+          && validProvisionalAvailability(request.resource.data, calendarId, recordId)
+          && canWriteRound(
+            calendarId, request.resource.data.roundId, request.auth.uid,
+            request.resource.data.requestId
+          );
+        allow delete: if canManage(calendarId);
+      }
+
+      match /participation/{recordId} {
+        allow get, list: if isMember(calendarId);
+        allow create: if isMember(calendarId)
+          && validParticipation(request.resource.data, recordId)
+          && (
+            canManage(calendarId)
+            || (
+              request.resource.data.playerId == request.auth.uid
+              && canWriteRound(calendarId, request.resource.data.roundId, request.auth.uid, request.resource.data.roundId + '__' + request.auth.uid)
+              && (request.resource.data.submittedAt == request.time || request.resource.data.submittedAt == null)
+            )
+          );
+        allow update: if isMember(calendarId)
+          && validParticipation(request.resource.data, recordId)
+          && (
+            canManage(calendarId)
+            || (
+              resource.data.playerId == request.auth.uid
+              && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['markedDates', 'completed', 'submittedAt'])
+              && canWriteRound(calendarId, request.resource.data.roundId, request.auth.uid, request.resource.data.roundId + '__' + request.auth.uid)
+              && (request.resource.data.submittedAt == resource.data.submittedAt
+                || (request.resource.data.completed == true && request.resource.data.submittedAt == request.time))
+            )
+          );
+        allow delete: if isMember(calendarId)
+          && (resource.data.playerId == request.auth.uid || canManage(calendarId));
+      }
+
+      match /votes/{voterUid} {
+        allow get, list: if isMember(calendarId);
+        allow create, update: if isMember(calendarId)
+          && request.resource.data.roundId is string
+          && (
+            voterUid == request.resource.data.roundId + '__' + request.auth.uid
+            || voterUid == request.resource.data.roundId + '__' + request.auth.uid + '__' + request.resource.data.date
+          )
+          && request.resource.data.keys().hasAll(['roundId', 'uid', 'date', 'playerName', 'updatedAt'])
+          && request.resource.data.keys().hasOnly(['roundId', 'uid', 'date', 'playerName', 'updatedAt'])
+          && request.resource.data.uid == request.auth.uid
+          && request.resource.data.roundId is string
+          && request.resource.data.date is string
+          && request.resource.data.updatedAt == request.time
+          && exists(/databases/$(database)/documents/calendars/$(calendarId)/rounds/$(request.resource.data.roundId))
+          && get(/databases/$(database)/documents/calendars/$(calendarId)/rounds/$(request.resource.data.roundId)).data.status == 'closed'
+          && get(/databases/$(database)/documents/calendars/$(calendarId)/rounds/$(request.resource.data.roundId)).data.get('selectionFinalizedAt', null) == null
+          && dateVotingAllowed(
+            get(/databases/$(database)/documents/calendars/$(calendarId)/rounds/$(request.resource.data.roundId)).data,
+            request.resource.data.date
+          )
+          && (
+            get(/databases/$(database)/documents/calendars/$(calendarId)/rounds/$(request.resource.data.roundId)).data.get('availableDates', []).hasAny([request.resource.data.date])
+            || get(/databases/$(database)/documents/calendars/$(calendarId)/rounds/$(request.resource.data.roundId)).data.get('candidateDates', []).hasAny([request.resource.data.date])
+          );
+        allow delete: if canManage(calendarId)
+          || (
+            isMember(calendarId)
+            && resource.data.uid == request.auth.uid
+            && (
+              voterUid == resource.data.roundId + '__' + request.auth.uid
+              || voterUid == resource.data.roundId + '__' + request.auth.uid + '__' + resource.data.date
+            )
+            && get(/databases/$(database)/documents/calendars/$(calendarId)/rounds/$(resource.data.roundId)).data.get('selectionFinalizedAt', null) == null
+          );
+      }
+
+      match /roundRequests/{requestId} {
+        allow get, list: if isMember(calendarId);
+        allow create: if isMember(calendarId)
+          && request.resource.data.keys().hasAll(['roundId', 'uid', 'name', 'email', 'status', 'requestedAt'])
+          && request.resource.data.keys().hasOnly(['roundId', 'uid', 'name', 'email', 'status', 'requestedAt'])
+          && request.resource.data.uid == request.auth.uid
+          && emailMatches(request.resource.data.email)
+          && request.resource.data.status == 'pending'
+          && request.resource.data.requestedAt == request.time
+          && requestId == request.resource.data.roundId + '__' + request.auth.uid
+          && canRequestLate(calendarId, request.resource.data.roundId, request.auth.uid);
+        allow update: if (canManage(calendarId)
+          && resource.data.status == 'pending'
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'reviewedAt', 'reviewedBy'])
+          && request.resource.data.status in ['approved', 'rejected']
+          && request.resource.data.reviewedAt == request.time
+          && request.resource.data.reviewedBy == request.auth.uid
+          && (
+            request.resource.data.status == 'rejected'
+            || request.time < resource.data.requestedAt + duration.value(24, 'h')
+          ))
+          || (
+            isMember(calendarId)
+            && request.auth.uid == resource.data.uid
+            && resource.data.status in ['pending', 'rejected', 'expired', 'approved']
+            && request.resource.data.status == 'pending'
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+              'status', 'requestedAt', 'notificationSentAt', 'decisionNoticeSentAt'
+            ])
+            && request.resource.data.requestedAt == request.time
+            && request.resource.data.notificationSentAt == null
+            && request.resource.data.get('decisionNoticeSentAt', null) == null
+            && (
+              resource.data.status in ['rejected', 'expired', 'approved']
+              || request.time >= resource.data.requestedAt + duration.value(24, 'h')
+            )
+            && canRequestLate(calendarId, resource.data.roundId, request.auth.uid)
+          );
+        allow delete: if canManage(calendarId);
+      }
+
+      match /selectionHistory/{entryId} {
+        allow get, list: if isMember(calendarId);
+        allow create: if canManage(calendarId)
+          && validSelectionProposal(request.resource.data, calendarId);
+        allow update: if validSelectionProposalVote(calendarId, entryId)
+          || validLegacySelectionMigration(calendarId, entryId);
+        allow delete: if canManage(calendarId);
+      }
+
+      match /dayNotes/{noteId} {
+        allow get, list: if isMember(calendarId);
+        allow create: if isMember(calendarId)
+          && request.resource.data.keys().hasAll([
+            'roundId', 'date', 'authorUid', 'authorName', 'text', 'createdAt', 'updatedAt'
+          ])
+          && request.resource.data.keys().hasOnly([
+            'roundId', 'date', 'authorUid', 'authorName', 'text', 'createdAt', 'updatedAt'
+          ])
+          && request.resource.data.roundId is string
+          && request.resource.data.date is string
+          && request.resource.data.date.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+          && request.resource.data.authorUid == request.auth.uid
+          && validSenderName(calendarId, request.resource.data.authorName)
+          && request.resource.data.text is string
+          && request.resource.data.text.size() >= 1
+          && request.resource.data.text.size() <= 1000
+          && request.resource.data.createdAt == request.time
+          && request.resource.data.updatedAt == request.time
+          && noteId == request.resource.data.roundId + '__'
+            + request.resource.data.date + '__' + request.auth.uid
+          && roundContainsDate(calendarId, request.resource.data.roundId, request.resource.data.date);
+        allow update: if isMember(calendarId)
+          && roundIsOpen(calendarId, resource.data.roundId)
+          && resource.data.authorUid == request.auth.uid
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['text', 'updatedAt'])
+          && request.resource.data.text is string
+          && request.resource.data.text.size() >= 1
+          && request.resource.data.text.size() <= 1000
+          && request.resource.data.updatedAt == request.time;
+        allow delete: if isMember(calendarId)
+          && roundIsOpen(calendarId, resource.data.roundId)
+          && (resource.data.authorUid == request.auth.uid || canManage(calendarId));
+      }
+
+      match /chat/{messageId} {
+        allow get, list: if isMember(calendarId);
+        allow create: if isMember(calendarId)
+          && request.resource.data.keys().hasAll(['senderUid', 'senderName', 'text', 'createdAt'])
+          && request.resource.data.keys().hasOnly(['senderUid', 'senderName', 'text', 'createdAt'])
+          && request.resource.data.senderUid == request.auth.uid
+          && validSenderName(calendarId, request.resource.data.senderName)
+          && request.resource.data.text is string
+          && request.resource.data.text.size() > 0
+          && request.resource.data.text.size() <= 500
+          && request.resource.data.createdAt == request.time;
+        allow update: if isMember(calendarId)
+          && (
+            (
+              resource.data.senderUid == request.auth.uid
+              && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['text', 'editedAt'])
+              && request.resource.data.text is string
+              && request.resource.data.text.size() > 0
+              && request.resource.data.text.size() <= 500
+              && request.resource.data.editedAt == request.time
+            )
+            || (
+              canManage(calendarId)
+              && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['featured', 'featuredBy', 'featuredAt'])
+              && request.resource.data.featured is bool
+              && request.resource.data.featuredBy == request.auth.uid
+              && request.resource.data.featuredAt == request.time
+            )
+          );
+        allow delete: if isMember(calendarId)
+          && (resource.data.senderUid == request.auth.uid || canManage(calendarId));
+      }
+
+      match /attachments/{attachmentId} {
+        allow get, list: if isMember(calendarId);
+        allow create: if isMember(calendarId)
+          && request.resource.data.keys().hasAll([
+            'name', 'size', 'contentType', 'dataUrl',
+            'uploaderUid', 'uploaderName', 'createdAt'
+          ])
+          && request.resource.data.keys().hasOnly([
+            'name', 'size', 'contentType', 'dataUrl',
+            'uploaderUid', 'uploaderName', 'createdAt'
+          ])
+          && request.resource.data.uploaderUid == request.auth.uid
+          && request.resource.data.name is string
+          && request.resource.data.name.size() <= 120
+          && request.resource.data.size is int
+          && request.resource.data.size <= 512000
+          && request.resource.data.contentType is string
+          && request.resource.data.dataUrl is string
+          && request.resource.data.dataUrl.size() <= 700000
+          && request.resource.data.createdAt == request.time;
+        allow delete: if isMember(calendarId)
+          && (resource.data.uploaderUid == request.auth.uid || canManage(calendarId));
+        allow update: if false;
+      }
+
+      match /directMessages/{messageId} {
+        allow get, list: if isMember(calendarId)
+          && (
+            resource.data.senderUid == request.auth.uid
+            || resource.data.recipientUid == request.auth.uid
+            || (
+              resource.data.participants is list
+              && request.auth.uid in resource.data.participants
+            )
+            || calendarDeletionInProgress(calendarId)
+          );
+        allow create: if isMember(calendarId)
+          && request.resource.data.keys().hasAll([
+            'senderUid', 'senderName', 'recipientUid', 'recipientName',
+            'participants', 'text', 'createdAt'
+          ])
+          && request.resource.data.keys().hasOnly([
+            'senderUid', 'senderName', 'recipientUid', 'recipientName',
+            'participants', 'text', 'createdAt'
+          ])
+          && request.resource.data.senderUid == request.auth.uid
+          && validSenderName(calendarId, request.resource.data.senderName)
+          && request.resource.data.recipientUid is string
+          && request.resource.data.recipientUid != request.auth.uid
+          && exists(memberPath(calendarId, request.resource.data.recipientUid))
+          && request.resource.data.recipientName is string
+          && request.resource.data.participants is list
+          && request.resource.data.participants.size() == 2
+          && request.resource.data.participants.hasAll([request.auth.uid, request.resource.data.recipientUid])
+          && request.resource.data.text is string
+          && request.resource.data.text.size() > 0
+          && request.resource.data.text.size() <= 500
+          && request.resource.data.createdAt == request.time;
+        allow update: if isMember(calendarId)
+          && resource.data.senderUid == request.auth.uid
+          && resource.data.participants.hasAny([request.auth.uid])
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['text', 'editedAt'])
+          && request.resource.data.text is string
+          && request.resource.data.text.size() > 0
+          && request.resource.data.text.size() <= 500
+          && request.resource.data.editedAt == request.time;
+        allow delete: if isMember(calendarId)
+          && (resource.data.senderUid == request.auth.uid || canManage(calendarId));
+      }
+
+      match /{subcollection}/{document=**} {
+        allow get, list: if calendarDeletionInProgress(calendarId);
+        allow delete: if calendarDeletionInProgress(calendarId);
+      }
+    }
+
+    function validNotificationPreferences(preferences) {
+      return preferences is map
+        && preferences.keys().hasAll(['channels', 'events'])
+        && preferences.keys().hasOnly(['channels', 'events'])
+        && preferences.channels is map
+        && preferences.channels.keys().hasAll(['email', 'inApp', 'push'])
+        && preferences.channels.keys().hasOnly(['email', 'inApp', 'push'])
+        && preferences.channels.email is bool
+        && preferences.channels.inApp is bool
+        && preferences.channels.push is bool
+        && preferences.events is map
+        && preferences.events.keys().hasAll([
+          'roundStarted', 'roundResults', 'dateChanges', 'accessRequests',
+          'requestDecisions', 'reopenRequests'
+        ])
+        && preferences.events.keys().hasOnly([
+          'roundStarted', 'roundResults', 'dateChanges', 'accessRequests',
+          'requestDecisions', 'reopenRequests'
+        ])
+        && preferences.events.roundStarted is bool
+        && preferences.events.roundResults is bool
+        && preferences.events.dateChanges is bool
+        && preferences.events.accessRequests is bool
+        && preferences.events.requestDecisions is bool
+        && preferences.events.reopenRequests is bool;
+    }
+
+    match /users/{userUid} {
+      allow get, list: if request.auth != null
+        && request.auth.token.email is string
+        && request.auth.uid == userUid;
+      allow create: if signedIn()
+        && request.auth.uid == userUid
+        && !request.resource.data.keys().hasAny(['deletionRequestedAt'])
+        && request.resource.data.keys().hasOnly([
+          'email', 'name', 'notificationPreferences',
+          'googleCalendarEnabled', 'googleCalendarCalendarIds', 'updatedAt'
+        ])
+        && emailMatches(request.resource.data.email)
+        && request.resource.data.name is string
+        && request.resource.data.name.size() <= 80
+        && validNotificationPreferences(request.resource.data.notificationPreferences)
+        && request.resource.data.googleCalendarEnabled is bool
+        && request.resource.data.googleCalendarCalendarIds is list
+        && request.resource.data.googleCalendarCalendarIds.size() <= 100
+        && request.resource.data.updatedAt == request.time;
+      allow update: if request.auth != null
+        && request.auth.token.email is string
+        && request.auth.uid == userUid
+        && (
+          (
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['deletionRequestedAt'])
+            && (
+              (
+                resource.data.get('deletionRequestedAt', null) == null
+                && request.resource.data.deletionRequestedAt == request.time
+              )
+              || (
+                resource.data.get('deletionRequestedAt', null) is timestamp
+                && request.resource.data.deletionRequestedAt == null
+                && request.time < resource.data.deletionRequestedAt + duration.value(24, 'h')
+              )
+            )
+          )
+          || (
+            !accountDeletionRequested()
+            &&
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'email', 'name', 'notificationPreferences',
+          'googleCalendarEnabled', 'googleCalendarCalendarIds', 'updatedAt'
+        ])
+        && emailMatches(request.resource.data.email)
+        && request.resource.data.name is string
+        && request.resource.data.name.size() <= 80
+        && validNotificationPreferences(request.resource.data.notificationPreferences)
+        && request.resource.data.googleCalendarEnabled is bool
+        && request.resource.data.googleCalendarCalendarIds is list
+        && request.resource.data.googleCalendarCalendarIds.size() <= 100
+        && request.resource.data.updatedAt == request.time
+          )
+        );
+      allow delete: if false;
+
+      match /notifications/{notificationId} {
+        allow get, list: if signedIn() && request.auth.uid == userUid;
+        allow update: if (
+            signedIn()
+            && request.auth.uid == userUid
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['readAt'])
+            && request.resource.data.readAt == request.time
+          ) || (
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['createdAt'])
+            && validCalendarDeletionNotice(userUid, notificationId, request.resource.data)
+          );
+        allow create: if validCalendarDeletionNotice(userUid, notificationId, request.resource.data);
+        allow delete: if signedIn() && request.auth.uid == userUid;
+      }
+
+      match /pushTokens/{tokenId} {
+        allow get, list: if signedIn() && request.auth.uid == userUid;
+        allow create, update: if signedIn()
+          && request.auth.uid == userUid
+          && tokenId.matches('^[0-9a-f]{64}$')
+          && request.resource.data.keys().hasAll(['token', 'updatedAt'])
+          && request.resource.data.keys().hasOnly(['token', 'updatedAt'])
+          && request.resource.data.token is string
+          && request.resource.data.token.size() >= 32
+          && request.resource.data.token.size() <= 4096
+          && request.resource.data.updatedAt == request.time;
+        allow delete: if signedIn() && request.auth.uid == userUid;
+      }
+
+      match /googleCalendarEvents/{eventId} {
+        allow get, list: if signedIn() && request.auth.uid == userUid;
+        allow create, update: if signedIn()
+          && request.auth.uid == userUid
+          && eventId.matches('^[a-p]{64}$')
+          && request.resource.data.keys().hasAll([
+            'eventId', 'calendarId', 'roundId', 'date', 'updatedAt'
+          ])
+          && request.resource.data.keys().hasOnly([
+            'eventId', 'calendarId', 'roundId', 'date', 'updatedAt'
+          ])
+          && request.resource.data.eventId == eventId
+          && request.resource.data.calendarId is string
+          && request.resource.data.calendarId.size() > 0
+          && request.resource.data.roundId is string
+          && request.resource.data.roundId.size() > 0
+          && request.resource.data.date.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+          && request.resource.data.updatedAt == request.time;
+        allow delete: if signedIn() && request.auth.uid == userUid;
+      }
+    }
+
+    match /{path=**}/members/{memberUid} {
+      allow get, list: if request.auth != null
+        && request.auth.token.email is string
+        && (
+          resource.data.uid == request.auth.uid
+          || resource.data.email == request.auth.token.email
+          || resource.data.email == request.auth.token.email.lower()
+        );
+    }
+
+    match /{path=**}/invitations/{inviteId} {
+      allow get, list: if request.auth != null
+        && request.auth.token.email is string
+        && (
+          resource.data.email == request.auth.token.email
+          || resource.data.email == request.auth.token.email.lower()
+        );
+    }
+  }
+}

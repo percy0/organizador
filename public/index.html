@@ -1,0 +1,428 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0f172a">
+  <title>Calendarios de partidas de rol</title>
+    <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <main class="shell">
+    <header class="topbar">
+      <div>
+        <p class="eyebrow">Quedadas · disponibilidad compartida</p>
+        <h1>Calendarios de quedadas</h1>
+        <p class="subtitle">Organiza partidas, planes y actividades con tu grupo.</p>
+      </div>
+      <div class="user-tools hidden" id="user-tools">
+        <button class="avatar-button" id="profile-button" type="button" aria-label="Personalizar perfil"></button>
+        <span id="user-label"></span>
+        <button class="button subtle" id="notifications-button" type="button">Notificaciones <span id="notifications-unread-count"></span></button>
+        <button class="button subtle home-navigation" type="button">Mis calendarios</button>
+        <button class="button subtle" id="sign-out-button" type="button">Cerrar sesión</button>
+      </div>
+    </header>
+
+    <p class="notice error hidden" id="global-error" role="alert"></p>
+    <p class="notice hidden" id="global-notice" role="status" aria-live="polite"></p>
+    <section class="auth-view hidden" id="account-deletion-view">
+      <div class="auth-card">
+        <h1>Cuenta desactivada temporalmente</h1>
+        <p id="account-deletion-message" aria-live="polite"></p>
+        <p class="footer-note">Cuenta: <strong id="account-deletion-email"></strong></p>
+        <p class="validation" id="account-reactivation-error" role="alert"></p>
+        <button class="button primary hidden" id="reactivate-account-button" type="button">Reactivar mi cuenta</button>
+        <button class="button subtle" id="account-deletion-sign-out" type="button">Cerrar sesión</button>
+      </div>
+    </section>
+    <section class="auth-view" id="auth-view">
+      <div class="auth-card">
+        <div class="auth-mark" aria-hidden="true">🎲</div>
+        <h1>Organiza cualquier quedada</h1>
+        <p>Inicia sesión con Google o con tu correo y contraseña para organizar planes con tu grupo. Al crear una cuenta, el correo será tu usuario y se usará para recuperar la contraseña.</p>
+        <button class="button google-button" id="google-sign-in" type="button"><span class="google-g">G</span> Continuar con Google</button>
+        <form class="email-auth-form" id="email-auth-form">
+          <label class="field hidden" id="auth-name-field">Tu nombre<input id="auth-name" maxlength="40" autocomplete="name" placeholder="Cómo te verá tu grupo"></label>
+          <label class="field">Correo electrónico<input id="auth-email" type="email" autocomplete="email" required placeholder="tu@correo.com"></label>
+          <label class="field">Contraseña<input id="auth-password" type="password" minlength="8" autocomplete="current-password" required placeholder="Al menos 8 caracteres"></label>
+          <button class="button primary" id="email-auth-submit" type="submit">Entrar con correo</button>
+        </form>
+        <div class="auth-actions">
+          <button class="button subtle" id="toggle-auth-mode" type="button">Crear cuenta</button>
+          <button class="button subtle" id="reset-password-button" type="button">Olvidé mi contraseña</button>
+        </div>
+        <p class="footer-note">El correo es obligatorio para crear la cuenta y recuperar el acceso. Si ya usas Google con ese correo, entra con Google y añade una contraseña desde tu perfil.</p>
+        <p class="auth-error hidden" id="auth-error" role="alert" aria-live="assertive"></p>
+        <p class="auth-success hidden" id="auth-success" role="status" aria-live="polite"></p>
+        <p class="footer-note">Tu cuenta identifica tus respuestas. Solo los miembros invitados podrán ver el calendario.</p>
+      </div>
+    </section>
+
+    <section class="hidden" id="dashboard">
+      <div class="dashboard-head">
+        <div>
+          <h2>Tus calendarios</h2>
+          <p>Abre una quedada compartida o crea un calendario para tu grupo.</p>
+        </div>
+        <button class="button primary" id="create-calendar-button" type="button">＋ Crear calendario</button>
+      </div>
+      <p class="notice hidden" id="dashboard-notice" role="status" aria-live="polite"></p>
+      <div class="calendar-list" id="calendar-list"></div>
+      <section class="panel side-section section-gap hidden" id="invites-section">
+        <h3>Invitaciones recibidas</h3>
+        <div class="pending-list" id="invites-list"></div>
+      </section>
+      <section class="panel side-section section-gap hidden" id="requests-section">
+        <h3>Solicitudes de acceso</h3>
+        <div class="pending-list" id="requests-list"></div>
+      </section>
+      <section class="panel side-section section-gap hidden" id="link-request-section">
+        <h3>Solicitar acceso</h3>
+        <p id="link-calendar-label"></p>
+        <button class="button primary" id="request-access-button" type="button">Pedir acceso al propietario</button>
+      </section>
+    </section>
+
+    <section class="hidden" id="calendar-view">
+      <div class="toolbar">
+        <div>
+          <button class="button subtle" id="back-to-calendars" type="button">← Mis calendarios</button>
+          <h2 class="month-title" id="month-title"></h2>
+          <p class="subtitle" id="calendar-name"></p>
+        </div>
+        <div class="actions">
+          <button class="button subtle" id="previous-round" type="button" aria-label="Periodo anterior">◀ Anterior</button>
+          <select id="round-picker" aria-label="Seleccionar periodo" class="hidden"></select>
+          <button class="button subtle" id="next-round" type="button" aria-label="Periodo siguiente">Siguiente ▶</button>
+          <button class="button primary hidden" id="create-round" type="button">＋ Nuevo periodo</button>
+          <span class="role" id="my-role"></span>
+          <button class="button hidden" id="invite-members-button" type="button">Invitar</button>
+          <button class="button hidden" id="manage-calendar-button" type="button">Gestionar</button>
+          <span class="sync" id="sync-status" data-state="busy"><span class="dot"></span><span id="sync-label">Conectando…</span></span>
+        </div>
+      </div>
+      <p class="notice" id="deadline-banner"></p>
+      <section class="panel side-section hidden" id="round-controls">
+        <div class="inline">
+          <button class="button primary" id="finish-round" type="button">He terminado de indicar disponibilidad</button>
+          <button class="button danger hidden" id="close-round" type="button">Cerrar plazo</button>
+          <button class="button hidden" id="request-reopen" type="button">Solicitar reapertura tardía</button>
+        </div>
+        <div class="inline hidden" id="manager-reopen-controls">
+          <label class="field">Reabrir para<select id="manager-reopen-scope"><option value="all">Todos los participantes</option><option value="requester">Un participante que lo solicitó</option></select></label>
+          <label class="field hidden" id="manager-reopen-requester-field">Participante<select id="manager-reopen-requester"></select></label>
+          <label class="field reopen-manager-duration">Duración de la reapertura (horas)<input id="manager-reopen-duration" type="number" min="1" max="168" step="1" value="24"></label>
+          <button class="button primary" id="reopen-round" type="button">Reabrir periodo</button>
+        </div>
+        <p class="footer-note" id="round-status"></p>
+      </section>
+      <div class="calendar-layout">
+        <section>
+          <div class="winner-banner hidden" id="winner-banner" role="status" aria-live="polite">
+            <span class="winner-banner-icon" aria-hidden="true">★</span>
+            <div><strong id="winner-banner-title"></strong><p id="winner-banner-dates"></p></div>
+          </div>
+          <div class="calendar-card">
+            <div class="weekdays" aria-hidden="true">
+              <div class="weekday">Lun</div><div class="weekday">Mar</div><div class="weekday">Mié</div>
+              <div class="weekday">Jue</div><div class="weekday">Vie</div><div class="weekday weekend">Sáb</div><div class="weekday weekend">Dom</div>
+            </div>
+            <div class="calendar-grid" id="calendar-grid"></div>
+          </div>
+          <p class="footer-note">Colores: SÍ verde, condiciones amarillo, NO rojo, sin marcas gris y días ganadores dorado. Los días pasados quedan bloqueados para votar salvo que un moderador los desbloquee. Sábados y domingos tienen borde violeta; los días extra, borde azul. Semana de lunes a domingo.</p>
+        </section>
+        <aside class="side-card">
+          <section class="side-section">
+            <h2>Participación del periodo</h2>
+            <p>Las personas pueden cambiar sus marcas hasta que se cierre el plazo.</p>
+            <div class="people-groups" id="participation-list"></div>
+          </section>
+          <section class="side-section">
+            <h2>Disponibilidad del grupo, de mejor a peor</h2>
+            <p>Ordenados por puntuación: SÍ +2, CONDICIONES +1, NO −3. Los fines de semana tienen borde violeta.</p>
+            <div class="ranking-list" id="ranking-list"></div>
+          </section>
+          <section class="side-section hidden" id="final-selection-section">
+            <h2>Fecha final recomendada</h2>
+            <p class="footer-note" id="final-selection-summary"></p>
+            <section class="google-calendar-prompt hidden" id="google-calendar-controls"></section>
+            <div class="form-grid hidden" id="moderator-selection">
+              <div><strong>¿No os convence la fecha recomendada?</strong><p class="footer-note">El moderador puede proponer la cantidad exacta de fechas configurada para este calendario. Los demás miembros, también los moderadores, podrán aceptar o rechazar la propuesta; quien la propone no vota. Por defecto se aplica por mayoría de votos emitidos.</p><div class="date-options" id="moderator-date-options"></div></div>
+              <label class="checkbox-row"><input id="proposal-unanimous" type="checkbox"> Exigir que voten todos y estén todos a favor</label>
+              <label class="field">Motivo del cambio por moderación<textarea id="selection-reason" maxlength="240" placeholder="Opcional"></textarea></label>
+              <button class="button primary" id="confirm-selection" type="button">Enviar propuesta a votación</button>
+            </div>
+            <h3 class="section-gap">Propuestas y votaciones</h3>
+            <div class="ranking-list" id="selection-history"></div>
+          </section>
+        </aside>
+      </div>
+      <section class="panel side-section section-gap" id="calendar-chat-section">
+        <h2>Chat del calendario</h2>
+        <p>Mensajes visibles solo para los miembros de este calendario. Al entrar puedes consultar el histórico grupal; puedes escribir al grupo o enviar un mensaje directo. Propietarios y moderadores pueden destacar mensajes importantes para mantenerlos visibles arriba.</p>
+        <section class="featured-chat hidden" id="featured-chat" aria-label="Mensajes destacados">
+          <h3>Mensajes destacados</h3>
+          <ul class="chat-messages" id="featured-chat-messages" aria-live="polite"></ul>
+        </section>
+        <label class="field chat-recipient">Enviar a
+          <select id="chat-recipient"><option value="">Todo el calendario</option></select>
+        </label>
+        <ul class="chat-messages" id="calendar-chat-messages" aria-live="polite"></ul>
+        <form class="chat-form" id="calendar-chat-form">
+          <label class="field">Mensaje<textarea id="calendar-chat-input" maxlength="500" rows="2" required placeholder="Escribe un mensaje…"></textarea></label>
+          <button class="button primary" id="calendar-chat-send" type="submit">Enviar</button>
+        </form>
+        <p class="validation" id="calendar-chat-error" role="alert"></p>
+      </section>
+      <section class="panel side-section section-gap" id="calendar-attachments-section">
+        <h2>Documentos del calendario</h2>
+        <p>Libretas, mapas, PDF, imágenes y archivos útiles para el grupo.</p>
+        <form class="attachment-form" id="calendar-attachment-form">
+          <label class="field">Seleccionar archivo<input id="calendar-attachment-file" type="file" accept=".pdf,.png,.jpg,.jpeg,.webp,.gif,.txt,.csv,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.ods,.odt"></label>
+          <button class="button primary" id="calendar-attachment-upload" type="submit">Subir documento</button>
+        </form>
+        <p class="footer-note">Almacenamiento gratuito mediante Firestore: máximo 500 KB por archivo. Solo los miembros pueden consultar o descargar los archivos.</p>
+        <div class="attachment-list" id="calendar-attachments"></div>
+        <p class="validation" id="calendar-attachment-error" role="alert"></p>
+      </section>
+    </section>
+  </main>
+
+  <dialog class="dialog" id="calendar-dialog">
+    <form class="dialog-inner" id="calendar-form" novalidate>
+      <div class="dialog-head"><div><h2 id="calendar-dialog-title">Crear calendario</h2><p id="calendar-dialog-description">Pon un nombre a la mesa.</p></div><div class="dialog-head-actions"><button class="button subtle home-navigation" type="button">Mis calendarios</button><button class="button subtle close-dialog" type="button">×</button></div></div>
+      <div class="form-grid">
+        <label class="field">Nombre del calendario<input id="new-calendar-name" maxlength="60" required aria-required="true" placeholder="Ej. La campaña del dragón"></label>
+        <label class="field">Tipo de quedada
+          <select id="new-event-type">
+            <option value="roleplaying">Juegos de rol</option><option value="meal">Comer / cenar</option>
+            <option value="running">Correr / deporte</option><option value="bowling">Bolera</option>
+            <option value="plans">Planes varios</option><option value="custom">Personalizado</option>
+          </select>
+        </label>
+        <label class="field hidden" id="custom-event-name-field">Nombre del tipo personalizado
+          <input id="new-event-name" maxlength="40" placeholder="Ej. Club de lectura">
+        </label>
+        <label class="field">Periodicidad
+          <select id="new-recurrence">
+            <option value="monthly">Mensual</option><option value="weekly">Semanal</option>
+            <option value="once">Una vez</option><option value="custom">Personalizada</option>
+          </select>
+        </label>
+        <label class="field">Fechas finales que se deben elegir<input id="new-final-date-count" type="number" min="1" max="31" value="1"><span class="footer-note">Al cierre se recomendarán automáticamente esta cantidad de mejores fechas. También es el número de fechas que podrá proponer el moderador.</span></label>
+        <div class="form-grid hidden" id="recurrence-cycle-field">
+          <label class="checkbox-row"><input id="custom-cycle-enabled" type="checkbox"> Usar otro ciclo distinto del estándar</label>
+          <label class="field hidden" id="monthly-cycle-anchor-field">Día de inicio del mes<input id="monthly-cycle-day" type="number" min="1" max="31" value="1"></label>
+          <label class="field hidden" id="weekly-cycle-anchor-field">Día de inicio de la semana
+            <select id="weekly-cycle-weekday">
+              <option value="1">Lunes</option><option value="2">Martes</option><option value="3">Miércoles</option>
+              <option value="4">Jueves</option><option value="5">Viernes</option><option value="6">Sábado</option><option value="0">Domingo</option>
+            </select>
+          </label>
+        </div>
+        <label class="field hidden" id="once-date-field">Fecha de la quedada
+          <input id="new-once-date" type="date">
+        </label>
+        <div class="form-grid hidden" id="custom-period-field">
+          <label class="field">Cómo se repite
+            <select id="custom-mode">
+              <option value="dates">Fechas sueltas</option>
+              <option value="interval">Cada X días</option>
+              <option value="count">Número fijo de repeticiones</option>
+            </select>
+          </label>
+          <label class="field">Primera fecha<input id="custom-first-date" type="date"></label>
+          <label class="field hidden" id="custom-dates-field">Fechas sueltas (una por línea, AAAA-MM-DD)<textarea id="custom-dates" rows="4" placeholder="2026-12-12&#10;2027-01-08"></textarea></label>
+          <label class="field hidden" id="custom-interval-field">Repetir cada (días)<input id="custom-interval" type="number" min="1" max="366" value="7"></label>
+          <label class="field hidden" id="custom-count-field">Número de repeticiones<input id="custom-count" type="number" min="2" max="52" value="2"></label>
+        </div>
+        <p class="validation" id="calendar-error" role="alert" aria-live="assertive"></p>
+      </div>
+      <div class="dialog-actions"><button class="button subtle close-dialog" type="button">Cancelar</button><button class="button primary" type="submit">Crear</button></div>
+    </form>
+  </dialog>
+
+  <dialog class="dialog" id="profile-dialog">
+    <div class="dialog-inner">
+      <div class="dialog-head"><div><h2>Tu perfil</h2><p>Actualiza cómo te verá el grupo y gestiona tu contraseña.</p></div><div class="dialog-head-actions"><button class="button subtle home-navigation" type="button">Mis calendarios</button><button class="button subtle close-dialog" type="button">×</button></div></div>
+      <form class="form-grid" id="profile-form">
+        <label class="field">Correo de la cuenta<input id="profile-email" type="email" readonly></label>
+        <label class="field">Nombre visible<input id="profile-name" maxlength="40" required autocomplete="name"></label>
+        <p class="footer-note">Cambiar el nombre solo actualiza cómo apareces. Tu cuenta y tu acceso a los calendarios se identifican por la misma cuenta, no por este nombre.</p>
+        <p class="validation" id="profile-error" role="alert"></p>
+        <p class="footer-note" id="profile-success" aria-live="polite"></p>
+        <button class="button primary" type="submit">Guardar nombre</button>
+      </form>
+      <form class="form-grid section-gap" id="password-form">
+        <h3>Contraseña</h3>
+        <label class="field" id="current-password-field">Contraseña actual<input id="current-password" type="password" autocomplete="current-password"></label>
+        <label class="field">Nueva contraseña<input id="new-password" type="password" minlength="8" autocomplete="new-password" required></label>
+        <label class="field">Repite la nueva contraseña<input id="confirm-password" type="password" minlength="8" autocomplete="new-password" required></label>
+        <p class="validation" id="password-error" role="alert"></p>
+        <p class="footer-note" id="password-success" aria-live="polite"></p>
+        <button class="button primary" type="submit">Actualizar contraseña</button>
+      </form>
+      <form class="form-grid section-gap" id="notification-settings-form">
+        <h3>Avisos y sincronización</h3>
+        <p class="footer-note">Elige cómo quieres recibir novedades. El correo y las notificaciones push se procesan cada 30 minutos; los avisos aparecen al instante en la web y Google Calendar se sincroniza al abrirla.</p>
+        <label class="checkbox-row"><input id="notify-email" type="checkbox"> Recibir avisos por correo</label>
+        <label class="checkbox-row"><input id="notify-in-app" type="checkbox"> Guardar avisos en esta web</label>
+        <label class="checkbox-row"><input id="notify-push" type="checkbox"> Recibir notificaciones push del navegador</label>
+        <p class="footer-note">Para las notificaciones push, el navegador te pedirá permiso en este dispositivo.</p>
+        <div class="notification-events">
+          <strong>Avisarme cuando:</strong>
+          <label class="checkbox-row"><input id="notify-round-start" type="checkbox"> Comience una votación mensual, semanal o de otro ciclo</label>
+          <label class="checkbox-row"><input id="notify-results" type="checkbox"> Se cierre el plazo y se publiquen los resultados</label>
+          <label class="checkbox-row"><input id="notify-date-changes" type="checkbox"> Cambien las fechas finales</label>
+          <label class="checkbox-row"><input id="notify-access-requests" type="checkbox"> Haya nuevas solicitudes pendientes en mis calendarios</label>
+          <label class="checkbox-row"><input id="notify-request-decisions" type="checkbox"> Resuelvan una solicitud que he enviado</label>
+          <label class="checkbox-row"><input id="notify-reopen-requests" type="checkbox"> Haya novedades de solicitudes para participar tarde</label>
+        </div>
+        <label class="checkbox-row"><input id="google-calendar-enabled" type="checkbox"> Mantener sincronizadas las fechas que añada a Google Calendar al abrir esta web</label>
+        <p class="footer-note" id="google-calendar-profile-status" aria-live="polite"></p>
+        <button class="button" id="google-calendar-connect" type="button">Autorizar Google Calendar</button>
+        <p class="validation" id="notification-settings-error" role="alert"></p>
+        <button class="button primary" type="submit">Guardar preferencias</button>
+      </form>
+      <section class="section-gap" id="user-notifications-section">
+        <h3>Notificaciones recientes</h3>
+        <div class="pending-list" id="user-notifications"></div>
+      </section>
+      <section class="section-gap account-deletion-section">
+        <h3>Eliminar cuenta</h3>
+        <p class="footer-note">Cuenta: <strong id="delete-account-email"></strong></p>
+        <p class="footer-note">Al confirmar, tu cuenta quedará desactivada. Tienes 24 horas para reabrirla; si no la reactivas, se eliminará tu cuenta y sus datos, incluidos todos los calendarios de los que seas propietario. Los eventos ya sincronizados en tu Google Calendar no se eliminan.</p>
+        <label class="field hidden" id="delete-account-password-field">Contraseña actual<input id="delete-account-password" type="password" autocomplete="current-password"></label>
+        <p class="validation" id="delete-account-error" role="alert"></p>
+        <button class="button danger" id="delete-account-button" type="button">Eliminar cuenta</button>
+      </section>
+      <p class="footer-note">La imagen de perfil y la verificación en dos pasos quedan pendientes; esta versión no habilita almacenamiento de imágenes ni servicios de pago.</p>
+    </div>
+  </dialog>
+
+  <dialog class="dialog" id="availability-dialog">
+    <form class="dialog-inner" id="availability-form">
+      <div class="dialog-head"><div><h2>Tu disponibilidad</h2><p id="availability-date"></p></div><div class="dialog-head-actions"><button class="button subtle home-navigation" type="button">Mis calendarios</button><button class="button subtle close-dialog" type="button">×</button></div></div>
+      <div class="form-grid">
+        <label class="field">¿Puedes jugar?<select id="availability-status"><option value="none">Sin marca</option><option value="yes">SÍ, puedo</option><option value="cond">CONDICIONES</option><option value="no">NO puedo</option></select></label>
+        <label class="field">Nota o condición<textarea id="availability-note" maxlength="240" placeholder="Obligatoria cuando marcas CONDICIONES. Ej. a partir de las 19:30…"></textarea></label>
+        <p class="footer-note hidden" id="availability-lock-message" role="status"></p>
+        <p class="validation" id="availability-error"></p>
+      </div>
+      <section class="day-notes-section hidden" id="day-notes-section">
+        <h3>Recordatorios del día</h3>
+        <p class="footer-note">Notas compartidas para días que han recibido votos. Los documentos se siguen subiendo en la sección de documentos del calendario.</p>
+        <div class="day-notes-list" id="day-notes-list"></div>
+        <label class="field">Añadir o editar tu recordatorio<textarea id="day-note-input" maxlength="1000" rows="3" placeholder="Por ejemplo: llevar el mapa, reservar mesa o recordar una hora…"></textarea></label>
+        <button class="button" id="save-day-note" type="button">Añadir recordatorio</button>
+        <p class="validation" id="day-note-error" role="alert"></p>
+      </section>
+      <div class="dialog-actions"><button class="button danger" id="delete-availability" type="button">Borrar marca</button><button class="button subtle close-dialog" type="button">Cancelar</button><button class="button primary" id="save-availability" type="submit">Guardar</button></div>
+    </form>
+  </dialog>
+
+  <dialog class="dialog" id="round-dialog">
+    <form class="dialog-inner" id="round-form">
+      <div class="dialog-head"><div><h2>Crear periodo de disponibilidad</h2><p>Elige las fechas en las que el grupo puede quedar y cuándo se cierra.</p></div><div class="dialog-head-actions"><button class="button subtle home-navigation" type="button">Mis calendarios</button><button class="button subtle close-dialog" type="button">×</button></div></div>
+      <div class="form-grid">
+        <label class="field">Desde<input id="round-start" type="date" required></label>
+        <label class="field">Hasta (inclusive)<input id="round-end" type="date" required></label>
+        <label class="field">Fecha y hora límite (UTC)<input id="round-deadline" type="datetime-local" required></label>
+        <p class="footer-note">La hora introducida se interpreta como UTC, no como hora local. La vista del calendario mostrará ambas referencias.</p>
+        <p class="validation" id="round-error"></p>
+      </div>
+      <div class="dialog-actions"><button class="button subtle close-dialog" type="button">Cancelar</button><button class="button primary" type="submit">Crear periodo</button></div>
+    </form>
+  </dialog>
+
+  <dialog class="dialog" id="manage-dialog">
+    <div class="dialog-inner">
+      <div class="dialog-head"><div><h2>Gestionar calendario</h2>      <p>El propietario y los moderadores pueden gestionar fechas, miembros e invitaciones.</p></div><div class="dialog-head-actions"><button class="button subtle home-navigation" type="button">Mis calendarios</button><button class="button subtle close-dialog" type="button">×</button></div></div>
+      <form class="form-grid" id="manage-settings-form">
+        <label class="field">Nombre del calendario<input id="manage-calendar-name" maxlength="60" required></label>
+        <label class="field">Cierre del periodo actual (UTC)<input id="round-deadline-edit" type="datetime-local"></label>
+        <p class="footer-note">El valor se interpreta como UTC, no como hora local. La vista del calendario mostrará también la hora local de cada persona.</p>
+        <label class="field">Fechas finales que se deben elegir<input id="manage-final-date-count" type="number" min="1" max="31" value="1"></label>
+        <div class="inline">
+          <label class="field">Días previos del mes anterior<input id="previous-days" type="number" min="0" max="31" value="0"></label>
+          <label class="field">Días siguientes del mes próximo<input id="next-days" type="number" min="0" max="31" value="0"></label>
+        </div>
+        <div class="inline"><label class="field" style="flex:1">Añadir fecha suelta de un mes vecino<input id="extra-date" type="date"></label><button class="button" id="add-extra-date" type="button">Añadir día</button></div>
+        <div><strong style="font-size:.77rem">Fechas sueltas añadidas</strong><div class="extra-dates" id="extra-dates-list"></div></div>
+        <label class="checkbox-row"><input id="link-enabled" type="checkbox"> Permitir solicitudes de acceso con enlace</label>
+        <p class="validation" id="manage-error"></p>
+        <button class="button primary" type="submit">Guardar configuración</button>
+      </form>
+      <section class="section-gap" id="past-date-unlock-section">
+        <h3>Desbloquear días pasados para votar</h3>
+        <p class="footer-note">Por defecto no se puede votar en fechas anteriores a hoy (UTC). Al desbloquear un día, todos los miembros podrán votar en él mientras el periodo permita responder.</p>
+        <div class="inline">
+          <label class="field" style="flex:1">Día pasado<input id="past-date-unlock" type="date"></label>
+          <button class="button primary" id="unlock-past-date" type="button">Desbloquear día</button>
+        </div>
+        <div class="extra-dates" id="unlocked-past-dates"></div>
+        <p class="validation" id="past-date-unlock-error" role="alert"></p>
+      </section>
+      <section class="section-gap">
+        <h3>Compartir por enlace</h3>
+        <p class="footer-note">Al activar la opción anterior, el enlace queda habilitado al instante; no hace falta guardar la configuración. Las solicitudes requieren tu aprobación.</p>
+        <div class="inline"><input id="share-link" readonly aria-label="Enlace del calendario"><button class="button" id="copy-link" type="button">Copiar</button></div>
+        <div class="inline" style="margin-top:9px"><button class="button" id="generate-qr" type="button">Generar código QR</button><button class="button subtle" id="clear-qr" type="button">Ocultar QR</button></div>
+        <p class="footer-note" id="qr-message" aria-live="polite"></p>
+        <div class="qr-code" id="qr-code" aria-label="Código QR para compartir el calendario"></div>
+      </section>
+      <section class="section-gap"><h3>Solicitudes pendientes</h3><div id="manage-requests-list" class="pending-list"></div></section>
+      <section class="section-gap">
+        <h3>Solicitudes tardías de reapertura</h3>
+        <p class="footer-note">Antes de aprobar, elige si reabrir para quien lo solicitó o para todos. La duración puede ser de 1 a 168 horas; por defecto, 24.</p>
+        <div id="manage-reopen-list" class="pending-list"></div>
+      </section>
+      <section class="section-gap"><h3>Miembros</h3><div id="members-list"></div></section>
+      <section class="section-gap"><button class="button danger" id="delete-calendar-button" type="button">Eliminar este calendario</button><p class="footer-note" id="delete-calendar-help">El propietario puede borrarlo para todos; los demás miembros pueden salir del calendario.</p></section>
+    </div>
+  </dialog>
+
+  <dialog class="dialog" id="invite-dialog">
+    <form class="dialog-inner" id="invite-form">
+      <div class="dialog-head">
+        <div><h2>Invitar al calendario</h2><p>La persona invitada podrá solicitar acceso. Un moderador o el propietario tendrá que aprobarlo.</p></div>
+        <button class="button subtle close-dialog" type="button">×</button>
+      </div>
+      <section class="section-gap">
+        <h3>Por correo</h3>
+        <label class="field">Correo de la cuenta<input id="invite-email" type="email" placeholder="persona@ejemplo.com" required></label>
+      </section>
+      <label class="field hidden" id="invite-role-field">Rol al aprobar
+        <select id="invite-role"><option value="member">Participante</option><option value="moderator">Moderador</option></select>
+      </label>
+      <section class="section-gap" id="invite-link-share-section">
+        <h3>Por enlace o QR</h3>
+        <p class="footer-note" id="invite-link-share-help"></p>
+        <div class="inline"><input id="invite-share-link" readonly aria-label="Enlace del calendario"><button class="button" id="invite-copy-link" type="button">Copiar enlace</button></div>
+        <div class="inline" style="margin-top:9px"><button class="button" id="invite-generate-qr" type="button">Generar código QR</button><button class="button subtle" id="invite-clear-qr" type="button">Ocultar QR</button></div>
+        <p class="footer-note" id="invite-qr-message" aria-live="polite"></p>
+        <div class="qr-code" id="invite-qr-code" aria-label="Código QR para compartir el calendario"></div>
+      </section>
+      <p class="validation" id="invite-error" role="alert"></p>
+      <div class="dialog-actions"><button class="button subtle close-dialog" type="button">Cancelar</button><button class="button primary" type="submit">Enviar invitación</button></div>
+    </form>
+  </dialog>
+
+  <dialog class="dialog" id="action-dialog" aria-labelledby="action-dialog-title">
+    <form class="dialog-inner" id="action-form">
+      <div class="dialog-head">
+        <div><h2 id="action-dialog-title"></h2><p id="action-dialog-message"></p></div>
+        <button class="button subtle home-navigation" type="button">Mis calendarios</button>
+      </div>
+      <label class="field hidden" id="action-input-field">Mensaje<textarea id="action-input" maxlength="500" rows="4"></textarea></label>
+      <div class="dialog-actions">
+        <button class="button subtle" id="action-cancel" type="button">Cancelar</button>
+        <button class="button primary" id="action-confirm" type="submit">Confirmar</button>
+      </div>
+    </form>
+  </dialog>
+
+    <script type="module" src="scripts/app.js"></script>
+</body>
+</html>

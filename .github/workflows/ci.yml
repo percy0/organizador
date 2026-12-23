@@ -1,0 +1,63 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Set up Java for the Firestore emulator
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Check frontend JavaScript syntax
+        run: |
+          node --input-type=module --check < public/scripts/app.js
+          node --input-type=module --check < public/scripts/firebase.js
+          node --input-type=module --check < public/scripts/selection-dates.mjs
+          node --input-type=module --check < scripts/app.js
+          node --input-type=module --check < scripts/firebase.js
+          node --check public/firebase-messaging-sw.js
+          node --test scripts/test_selection_dates.mjs
+
+      - name: Check frontend CSS syntax
+        run: |
+          npx --yes prettier --parser css public/styles.css >/dev/null
+          npx --yes prettier --parser css styles.css >/dev/null
+
+      - name: Validate HTML
+        run: npx --yes html-validate@11.22.0 public/index.html index.html
+
+      - name: Validate Firestore indexes JSON
+        run: node -e "JSON.parse(require('node:fs').readFileSync('firestore.indexes.json', 'utf8'))"
+
+      - name: Check notification script syntax
+        run: |
+          python -m py_compile scripts/notify_rol.py scripts/test_notify_rol.py
+          python -m unittest discover -s scripts -p "test_*.py"
+
+      - name: Install Firebase CLI
+        run: npm install --global firebase-tools
+
+      - name: Compile Firestore rules with the emulator
+        run: firebase emulators:exec --only firestore --project demo-organizador "node -e \"console.log('Firestore rules loaded')\""
