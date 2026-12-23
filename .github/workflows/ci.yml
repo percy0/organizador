@@ -61,11 +61,11 @@ jobs:
 
       - name: Compile Firestore rules with the emulator
         run: firebase emulators:exec --only firestore --project demo-organizador "echo Firestore rules loaded"
-```[cite: 3, 8]
+    [cite: 3, 8]
 
 Si quieres evitar que el editor te meta basura al pegar, guárdalo en `.github/workflows/ci.yml` y sube con:
 
-```powershell
+    powershell
 git add .github/workflows/ci.yml
 git commit -m "ci: fix workflow syntax and use Java 25"
 git push
