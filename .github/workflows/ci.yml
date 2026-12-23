@@ -1,4 +1,5 @@
-name: CI
+python -c '
+content = """name: CI
 
 on:
   push:
@@ -49,7 +50,7 @@ jobs:
         run: npx --yes html-validate@11.22.0 public/index.html index.html
 
       - name: Validate Firestore indexes JSON
-        run: node -e "JSON.parse(require('node:fs').readFileSync('firestore.indexes.json', 'utf8'))"
+        run: node -e "JSON.parse(require(\x27node:fs\x27).readFileSync(\x27firestore.indexes.json\x27, \x27utf8\x27))"
 
       - name: Check notification script syntax
         run: |
@@ -60,12 +61,8 @@ jobs:
         run: npm install --global firebase-tools
 
       - name: Compile Firestore rules with the emulator
-        run: firebase emulators:exec --only firestore --project demo-organizador "echo Firestore rules loaded"
-    [cite: 3, 8]
-
-Si quieres evitar que el editor te meta basura al pegar, guárdalo en `.github/workflows/ci.yml` y sube con:
-
-    powershell
-git add .github/workflows/ci.yml
-git commit -m "ci: fix workflow syntax and use Java 25"
-git push
+        run: |
+          firebase emulators:exec --only firestore --project demo-organizador "echo Firestore rules loaded"
+"""
+open(".github/workflows/ci.yml", "w", encoding="utf-8", newline="\n").write(content)
+'
