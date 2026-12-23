@@ -28,7 +28,7 @@ jobs:
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: "17"
+          java-version: "25"
 
       - name: Check frontend JavaScript syntax
         run: |
@@ -61,3 +61,11 @@ jobs:
 
       - name: Compile Firestore rules with the emulator
         run: firebase emulators:exec --only firestore --project demo-organizador "node -e \"console.log('Firestore rules loaded')\""
+```[cite: 3]
+
+### Subir el cambio
+
+```powershell
+git add .github/workflows/ci.yml
+git commit -m "ci: use Java 25 for Firestore emulator"
+git push
